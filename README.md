@@ -20,7 +20,7 @@ powershell -ExecutionPolicy Bypass -File D:\ai-vault\ai-workflow\backup.ps1
 Sau khi kiểm tra `git status` / `git diff`, tự commit và push:
 
 ```powershell
-git -C D:\ai-vault\ai-workflow add -A
+git -C D:\ai-vault\ai-workflow add config plugins skills akidevrule-pin.json
 git -C D:\ai-vault\ai-workflow commit -m "backup: update workflow"
 git -C D:\ai-vault\ai-workflow push
 ```
@@ -64,4 +64,4 @@ powershell -ExecutionPolicy Bypass -File D:\ai-vault\ai-workflow\restore.ps1 -Dr
 powershell -ExecutionPolicy Bypass -File D:\ai-vault\ai-workflow\restore.ps1
 ```
 
-4. Cài lại các marketplace plugin nếu cần bằng cách tham chiếu `config\gemini\marketplace-plugins.txt`, và điền lại các biến `<REDACTED_*>` trong `mcp_config.json` (nếu có).
+4. Cài lại các marketplace plugin nếu cần bằng cách tham chiếu `config\gemini\marketplace-plugins.txt`, và kiểm tra lại `mcp_config.json` (điền các biến `<REDACTED_*>` nếu có và chỉnh lại đường dẫn tuyệt đối theo máy mới).

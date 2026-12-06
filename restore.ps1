@@ -10,6 +10,18 @@ $RepoRoot = $PSScriptRoot
 $HomeDir = $env:USERPROFILE
 $Timestamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 
+function Invoke-Git {
+    param(
+        [Parameter(Mandatory = $true)][string]$Repo,
+        [Parameter(Mandatory = $true)][string[]]$GitArgs
+    )
+    $out = & git -C $Repo @GitArgs
+    if ($LASTEXITCODE -ne 0) {
+        throw "git -C `"$Repo`" $($GitArgs -join ' ') failed with exit code $LASTEXITCODE"
+    }
+    return (($out | Out-String).Trim())
+}
+
 function Invoke-Step {
     param(
         [Parameter(Mandatory = $true)][string]$Description,
@@ -42,10 +54,13 @@ function Restore-Dir {
         Write-Warning "Backup source directory missing, skipping: $Src"
         return
     }
-    Invoke-Step -Description "Sync $Src -> $Dest" -Action {
-        if (Test-Path -LiteralPath $Dest) {
-            Remove-Item -LiteralPath $Dest -Recurse -Force
+    if (Test-Path -LiteralPath $Dest) {
+        $bakDir = "$Dest.bak-$Timestamp"
+        Invoke-Step -Description "Preserve existing directory $Dest -> $bakDir" -Action {
+            Move-Item -LiteralPath $Dest -Destination $bakDir -Force
         }
+    }
+    Invoke-Step -Description "Copy directory $Src -> $Dest" -Action {
         $parent = Split-Path -Parent $Dest
         if ($parent -and -not (Test-Path $parent)) {
             New-Item -ItemType Directory -Force -Path $parent | Out-Null
@@ -82,23 +97,28 @@ $pin = Get-Content -LiteralPath $pinPath -Raw -Encoding UTF8 | ConvertFrom-Json
 $akiSrc = Join-Path $HomeDir ".aki\akidevrule-src"
 $akiInstaller = Join-Path $akiSrc "install.mjs"
 
-# Step 1: Ensure akidevrule-src and run initial install.mjs
+# Step 1: Ensure akidevrule-src exists and matches pinned commit cleanly
 if (-not $SkipAkiInstall) {
     if (-not (Test-Path -LiteralPath $akiSrc)) {
         Invoke-Step -Description "Clone $($pin.repo) -> $akiSrc and checkout $($pin.commit)" -Action {
             New-Item -ItemType Directory -Force -Path (Split-Path -Parent $akiSrc) | Out-Null
             git clone $pin.repo $akiSrc
             if ($LASTEXITCODE -ne 0) { throw "git clone failed" }
-            git -C $akiSrc checkout $pin.commit
-            if ($LASTEXITCODE -ne 0) { throw "git checkout $($pin.commit) failed" }
+            Invoke-Git -Repo $akiSrc -GitArgs @('checkout', $pin.commit) | Out-Null
         }
     } else {
-        Write-Host "[INFO] Found existing $akiSrc (not modifying its git state)." -ForegroundColor Gray
-    }
-
-    Invoke-Step -Description "Run node `"$akiInstaller`" (initial deploy)" -Action {
-        node $akiInstaller
-        if ($LASTEXITCODE -ne 0) { throw "install.mjs failed" }
+        if (-not (Test-Path -LiteralPath (Join-Path $akiSrc ".git"))) {
+            throw "$akiSrc exists but is not a git repository."
+        }
+        $currentHead = Invoke-Git -Repo $akiSrc -GitArgs @('rev-parse', 'HEAD')
+        $dirty = Invoke-Git -Repo $akiSrc -GitArgs @('status', '--porcelain')
+        if ($currentHead -ne $pin.commit) {
+            throw "akidevrule-src HEAD ($currentHead) does not match pinned commit ($($pin.commit)). Align manually before restoring."
+        }
+        if ($dirty) {
+            throw "akidevrule-src has uncommitted changes. Commit or clean before restoring."
+        }
+        Write-Host "[INFO] Verified $akiSrc matches pinned commit $($pin.shortCommit) (clean tree)." -ForegroundColor Gray
     }
 }
 
@@ -134,7 +154,7 @@ $mcpTarget = Join-Path $HomeDir ".gemini\config\mcp_config.json"
 $mcpTemplate = Join-Path $RepoRoot "config\gemini\mcp_config.template.json"
 if (-not (Test-Path -LiteralPath $mcpTarget)) {
     if (Test-Path -LiteralPath $mcpTemplate) {
-        Invoke-Step -Description "Create $mcpTarget from template (remember to fill any <REDACTED_*> env values)" -Action {
+        Invoke-Step -Description "Create $mcpTarget from template (remember to fill any <REDACTED_*> env/headers values)" -Action {
             $parent = Split-Path -Parent $mcpTarget
             if ($parent -and -not (Test-Path $parent)) {
                 New-Item -ItemType Directory -Force -Path $parent | Out-Null
@@ -146,11 +166,11 @@ if (-not (Test-Path -LiteralPath $mcpTarget)) {
     Write-Host "[INFO] Preserved existing $mcpTarget" -ForegroundColor Gray
 }
 
-# Step 5: Re-run install.mjs so GEMINI.md merges the restored GEMINI.local.md
+# Step 5: Run install.mjs once at the end so GEMINI.md merges the restored GEMINI.local.md
 if (-not $SkipAkiInstall) {
-    Invoke-Step -Description "Run node `"$akiInstaller`" (merge GEMINI.local.md into GEMINI.md)" -Action {
+    Invoke-Step -Description "Run node `"$akiInstaller`" (deploy Aki rules/skills and merge GEMINI.local.md)" -Action {
         node $akiInstaller
-        if ($LASTEXITCODE -ne 0) { throw "install.mjs final merge failed" }
+        if ($LASTEXITCODE -ne 0) { throw "install.mjs failed" }
     }
 }
 

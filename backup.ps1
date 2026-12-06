@@ -9,6 +9,18 @@ $ExcludedDirs = @('__pycache__', 'node_modules', '.git')
 $ExcludedFiles = @('.DS_Store', 'Thumbs.db')
 $ExcludedExts = @('.pyc', '.pyo')
 
+function Invoke-Git {
+    param(
+        [Parameter(Mandatory = $true)][string]$Repo,
+        [Parameter(Mandatory = $true)][string[]]$GitArgs
+    )
+    $out = & git -C $Repo @GitArgs
+    if ($LASTEXITCODE -ne 0) {
+        throw "git -C `"$Repo`" $($GitArgs -join ' ') failed with exit code $LASTEXITCODE"
+    }
+    return (($out | Out-String).Trim())
+}
+
 function Write-Utf8NoBom {
     param(
         [Parameter(Mandatory = $true)][string]$Path,
@@ -70,6 +82,13 @@ function Copy-SingleFile {
     Copy-Item -LiteralPath $Src -Destination $Dest -Force
 }
 
+function Redact-ObjectValues {
+    param([Parameter(Mandatory = $true)]$Obj)
+    foreach ($prop in $Obj.PSObject.Properties) {
+        $prop.Value = "<REDACTED_$($prop.Name)>"
+    }
+}
+
 Write-Host "=== Backing up personal AI workflow to $RepoRoot ===" -ForegroundColor Cyan
 
 # 1. Single config and memory files
@@ -77,7 +96,7 @@ Copy-SingleFile -Src (Join-Path $HomeDir ".gemini\GEMINI.local.md") -Dest (Join-
 Copy-SingleFile -Src (Join-Path $HomeDir ".gemini\memory\MEMORY.md") -Dest (Join-Path $RepoRoot "config\gemini\MEMORY.md")
 Copy-SingleFile -Src (Join-Path $HomeDir ".claude\CLAUDE.local.md") -Dest (Join-Path $RepoRoot "config\claude\CLAUDE.local.md")
 
-# 2. Sanitized MCP config template
+# 2. Sanitized MCP config template (redacts env and headers; handles null server entries)
 $mcpSrc = Join-Path $HomeDir ".gemini\config\mcp_config.json"
 $mcpDest = Join-Path $RepoRoot "config\gemini\mcp_config.template.json"
 if (Test-Path -LiteralPath $mcpSrc) {
@@ -85,9 +104,10 @@ if (Test-Path -LiteralPath $mcpSrc) {
     if ($mcpObj.PSObject.Properties['mcpServers'] -and $null -ne $mcpObj.mcpServers) {
         foreach ($srvProp in $mcpObj.mcpServers.PSObject.Properties) {
             $srvVal = $srvProp.Value
-            if ($srvVal.PSObject.Properties['env'] -and $null -ne $srvVal.env) {
-                foreach ($envProp in $srvVal.env.PSObject.Properties) {
-                    $envProp.Value = "<REDACTED_$($envProp.Name)>"
+            if ($null -eq $srvVal) { continue }
+            foreach ($secretField in @('env', 'headers')) {
+                if ($srvVal.PSObject.Properties[$secretField] -and $null -ne $srvVal.$secretField) {
+                    Redact-ObjectValues -Obj $srvVal.$secretField
                 }
             }
         }
@@ -129,6 +149,9 @@ foreach ($sName in $agentSkills) {
 
 # 5. Update akidevrule-pin.json
 $akiSrc = Join-Path $HomeDir ".aki\akidevrule-src"
+if (-not (Test-Path -LiteralPath (Join-Path $akiSrc ".git"))) {
+    throw "akidevrule-src git repo not found at $akiSrc"
+}
 $akiVerFile = Join-Path $HomeDir ".aki\akidevrule\.version"
 $pinVersion = ""
 $pinInstalledAt = ""
@@ -140,10 +163,10 @@ if (Test-Path -LiteralPath $akiVerFile) {
 }
 
 $pinObj = [ordered]@{
-    repo        = (git -C $akiSrc remote get-url origin).Trim()
-    branch      = (git -C $akiSrc rev-parse --abbrev-ref HEAD).Trim()
-    commit      = (git -C $akiSrc rev-parse HEAD).Trim()
-    shortCommit = (git -C $akiSrc rev-parse --short HEAD).Trim()
+    repo        = Invoke-Git -Repo $akiSrc -GitArgs @('remote', 'get-url', 'origin')
+    branch      = Invoke-Git -Repo $akiSrc -GitArgs @('rev-parse', '--abbrev-ref', 'HEAD')
+    commit      = Invoke-Git -Repo $akiSrc -GitArgs @('rev-parse', 'HEAD')
+    shortCommit = Invoke-Git -Repo $akiSrc -GitArgs @('rev-parse', '--short', 'HEAD')
     version     = $pinVersion
     installedAt = $pinInstalledAt
     backedUpAt  = (Get-Date).ToString('o')
@@ -153,17 +176,21 @@ Write-Utf8NoBom -Path (Join-Path $RepoRoot "akidevrule-pin.json") -Content (($pi
 # 6. Sync local mirror D:\ai-vault\akidevrule if present and clean
 $akiMirror = Join-Path (Split-Path -Parent $RepoRoot) "akidevrule"
 if (Test-Path -LiteralPath (Join-Path $akiMirror ".git")) {
-    $mirrorDirty = git -C $akiMirror status --porcelain
+    $mirrorDirty = Invoke-Git -Repo $akiMirror -GitArgs @('status', '--porcelain')
     if (-not $mirrorDirty) {
         Write-Host "Syncing local akidevrule mirror at $akiMirror..." -ForegroundColor DarkCyan
-        git -C $akiMirror fetch --all --prune | Out-Null
-        git -C $akiMirror pull --ff-only | Out-Null
+        try {
+            Invoke-Git -Repo $akiMirror -GitArgs @('fetch', '--all', '--prune') | Out-Null
+            Invoke-Git -Repo $akiMirror -GitArgs @('pull', '--ff-only') | Out-Null
+        } catch {
+            Write-Warning "Mirror sync skipped: $($_.Exception.Message)"
+        }
     } else {
         Write-Warning "Local mirror $akiMirror has uncommitted changes; skipped pull."
     }
 }
 
-# 7. Secret pattern scan across backed-up directories
+# 7. Secret pattern scan across backed-up directories (including hidden files; blocks completion on hit)
 $secretPatterns = @(
     'sk-[A-Za-z0-9]{20,}',
     'ghp_[A-Za-z0-9]{20,}',
@@ -175,35 +202,32 @@ $combinedRegex = '(' + ($secretPatterns -join '|') + ')'
 $scanDirs = @('config', 'plugins', 'skills') | ForEach-Object { Join-Path $RepoRoot $_ } | Where-Object { Test-Path $_ }
 $secretHits = @()
 foreach ($scanDir in $scanDirs) {
-    $files = Get-ChildItem -LiteralPath $scanDir -Recurse -File
+    $files = Get-ChildItem -LiteralPath $scanDir -Recurse -File -Force
     foreach ($f in $files) {
-        try {
-            $matches = Select-String -LiteralPath $f.FullName -Pattern $combinedRegex -ErrorAction SilentlyContinue
-            foreach ($m in $matches) {
-                $relPath = $f.FullName.Substring($RepoRoot.Length).TrimStart('\')
-                $secretHits += "${relPath}:$($m.LineNumber)"
-            }
-        } catch {
-            # Ignore binary or unreadable files
+        $matches = Select-String -LiteralPath $f.FullName -Pattern $combinedRegex -ErrorAction SilentlyContinue
+        foreach ($m in $matches) {
+            $relPath = $f.FullName.Substring($RepoRoot.Length).TrimStart('\')
+            $secretHits += "${relPath}:$($m.LineNumber)"
         }
     }
 }
 
 if ($secretHits.Count -gt 0) {
     Write-Host ""
-    Write-Warning "CANH BAO SECRET: Phat hien chuoi giong token/API key tai cac vi tri sau (khong in gia tri):"
+    Write-Host "CANH BAO SECRET: Phat hien chuoi giong token/API key tai cac vi tri sau (dung quy trinh, khong commit):" -ForegroundColor Red
     foreach ($hit in $secretHits) {
         Write-Host "  - $hit" -ForegroundColor Yellow
     }
-} else {
-    Write-Host "Secret scan: clean (no token/key patterns found)." -ForegroundColor Green
+    exit 1
 }
+Write-Host "Secret scan: clean (no token/key patterns found)." -ForegroundColor Green
 
 # 8. Show git status & diff without committing or pushing
 Write-Host ""
 Write-Host "=== Git Status & Diff ===" -ForegroundColor Cyan
-git -C $RepoRoot status -sb
-git -C $RepoRoot diff --stat
+Write-Host (Invoke-Git -Repo $RepoRoot -GitArgs @('status', '-sb'))
+$diffStat = Invoke-Git -Repo $RepoRoot -GitArgs @('diff', '--stat')
+if ($diffStat) { Write-Host $diffStat }
 Write-Host ""
 Write-Host "Da gom xong ban sao vao $RepoRoot." -ForegroundColor Green
-Write-Host "Hay kiem tra ky diff o tren, roi tu chay: git -C `"$RepoRoot`" add -A; git -C `"$RepoRoot`" commit -m `"backup: update workflow`"; git -C `"$RepoRoot`" push" -ForegroundColor Gray
+Write-Host "Hay kiem tra ky diff o tren, roi tu chay: git -C `"$RepoRoot`" add config plugins skills akidevrule-pin.json; git -C `"$RepoRoot`" commit -m `"backup: update workflow`"; git -C `"$RepoRoot`" push" -ForegroundColor Gray
