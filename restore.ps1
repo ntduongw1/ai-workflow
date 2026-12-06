@@ -9,6 +9,7 @@ $ErrorActionPreference = 'Stop'
 $RepoRoot = $PSScriptRoot
 $HomeDir = $env:USERPROFILE
 $Timestamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+$RestoreBackupRoot = Join-Path $HomeDir ".gemini\.restore-backups\$Timestamp"
 
 function Invoke-Git {
     param(
@@ -48,15 +49,20 @@ function Backup-IfExists {
 function Restore-Dir {
     param(
         [Parameter(Mandatory = $true)][string]$Src,
-        [Parameter(Mandatory = $true)][string]$Dest
+        [Parameter(Mandatory = $true)][string]$Dest,
+        [Parameter(Mandatory = $true)][string]$Category
     )
     if (-not (Test-Path -LiteralPath $Src)) {
         Write-Warning "Backup source directory missing, skipping: $Src"
         return
     }
     if (Test-Path -LiteralPath $Dest) {
-        $bakDir = "$Dest.bak-$Timestamp"
+        $bakDir = Join-Path $RestoreBackupRoot (Join-Path $Category (Split-Path -Leaf $Dest))
         Invoke-Step -Description "Preserve existing directory $Dest -> $bakDir" -Action {
+            $bakParent = Split-Path -Parent $bakDir
+            if ($bakParent -and -not (Test-Path $bakParent)) {
+                New-Item -ItemType Directory -Force -Path $bakParent | Out-Null
+            }
             Move-Item -LiteralPath $Dest -Destination $bakDir -Force
         }
     }
@@ -131,21 +137,21 @@ Restore-SingleFile -Src (Join-Path $RepoRoot "config\claude\CLAUDE.local.md") -D
 $pluginsBackupRoot = Join-Path $RepoRoot "plugins"
 if (Test-Path -LiteralPath $pluginsBackupRoot) {
     foreach ($dir in (Get-ChildItem -LiteralPath $pluginsBackupRoot -Directory)) {
-        Restore-Dir -Src $dir.FullName -Dest (Join-Path $HomeDir ".gemini\config\plugins\$($dir.Name)")
+        Restore-Dir -Src $dir.FullName -Dest (Join-Path $HomeDir ".gemini\config\plugins\$($dir.Name)") -Category "plugins"
     }
 }
 
 $geminiSkillsBackup = Join-Path $RepoRoot "skills\gemini"
 if (Test-Path -LiteralPath $geminiSkillsBackup) {
     foreach ($dir in (Get-ChildItem -LiteralPath $geminiSkillsBackup -Directory)) {
-        Restore-Dir -Src $dir.FullName -Dest (Join-Path $HomeDir ".gemini\config\skills\$($dir.Name)")
+        Restore-Dir -Src $dir.FullName -Dest (Join-Path $HomeDir ".gemini\config\skills\$($dir.Name)") -Category "skills-gemini"
     }
 }
 
 $agentsSkillsBackup = Join-Path $RepoRoot "skills\agents"
 if (Test-Path -LiteralPath $agentsSkillsBackup) {
     foreach ($dir in (Get-ChildItem -LiteralPath $agentsSkillsBackup -Directory)) {
-        Restore-Dir -Src $dir.FullName -Dest (Join-Path $HomeDir ".agents\skills\$($dir.Name)")
+        Restore-Dir -Src $dir.FullName -Dest (Join-Path $HomeDir ".agents\skills\$($dir.Name)") -Category "skills-agents"
     }
 }
 

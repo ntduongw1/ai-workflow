@@ -204,7 +204,7 @@ $secretHits = @()
 foreach ($scanDir in $scanDirs) {
     $files = Get-ChildItem -LiteralPath $scanDir -Recurse -File -Force
     foreach ($f in $files) {
-        $matches = Select-String -LiteralPath $f.FullName -Pattern $combinedRegex -ErrorAction SilentlyContinue
+        $matches = Select-String -LiteralPath $f.FullName -Pattern $combinedRegex -ErrorAction Stop
         foreach ($m in $matches) {
             $relPath = $f.FullName.Substring($RepoRoot.Length).TrimStart('\')
             $secretHits += "${relPath}:$($m.LineNumber)"
