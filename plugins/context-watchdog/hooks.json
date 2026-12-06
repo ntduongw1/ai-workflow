@@ -1,0 +1,11 @@
+{
+  "context-watchdog": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./watchdog.mjs",
+        "timeout": 5
+      }
+    ]
+  }
+}

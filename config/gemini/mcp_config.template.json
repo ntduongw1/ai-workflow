@@ -1,0 +1,25 @@
+{
+    "mcpServers":  {
+                       "codegraph":  {
+                                         "command":  "codegraph",
+                                         "args":  [
+                                                      "serve",
+                                                      "--mcp"
+                                                  ]
+                                     },
+                       "proteus":  {
+                                       "command":  "py",
+                                       "args":  [
+                                                    "-3",
+                                                    "-c",
+                                                    "import sys; sys.path.insert(0, r\u0027D:\\Hoc_hanh\\proteus-mcp-main\\proteus-mcp-t01-r4\\src\u0027); from proteus_mcp.server import main; main()"
+                                                ]
+                                   },
+                       "kanzo":  {
+                                     "command":  "C:\\Users\\ADMIN\\.cargo\\bin\\kanzo.exe",
+                                     "args":  [
+                                                  "mcp"
+                                              ]
+                                 }
+                   }
+}

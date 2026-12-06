@@ -1,0 +1,10 @@
+.DS_Store
+Thumbs.db
+*.bak
+*.bak-*
+*.tmp
+**/__pycache__/
+**/*.pyc
+**/*.pyo
+**/node_modules/
+mcp_config.json

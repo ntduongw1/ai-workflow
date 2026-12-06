@@ -1,0 +1,6 @@
+{
+  "name": "tinkercad-circuits-local",
+  "displayName": "Tinkercad Circuits Local",
+  "version": "1.0.0",
+  "description": "Build, inspect, and simulate Arduino Uno breadboard circuits via the local netchuu Tinkercad MCP server."
+}

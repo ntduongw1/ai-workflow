@@ -1,0 +1,6 @@
+{
+  "name": "context-watchdog",
+  "displayName": "Context Watchdog",
+  "version": "0.1.0",
+  "description": "Lightweight PreInvocation hook that watches transcript size and step count, warns once before mid-work context compaction, and prompts a STATE.md anchor."
+}

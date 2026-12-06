@@ -1,0 +1,6 @@
+{
+  "name": "execution-protocol",
+  "displayName": "Execution Protocol",
+  "version": "1.2.0",
+  "description": "Gate-based execution governance optimized for Antigravity: Major Gate vs Execution Task triage, Review 2 falsification, Claim/Evidence/Scope/Limitation acceptance matrix, Gate-only Navigation Hub sync, and Technical + Owner Summary reporting."
+}
