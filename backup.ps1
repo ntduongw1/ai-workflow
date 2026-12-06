@@ -137,7 +137,7 @@ if (Test-Path -LiteralPath $pluginsSrcRoot) {
 }
 
 # 4. Non-Aki local skills
-$geminiSkills = @('android-cleaner', 'android-cli')
+$geminiSkills = @('android-cleaner')
 foreach ($sName in $geminiSkills) {
     Sync-CleanDir -Src (Join-Path $HomeDir ".gemini\config\skills\$sName") -Dest (Join-Path $RepoRoot "skills\gemini\$sName")
 }
