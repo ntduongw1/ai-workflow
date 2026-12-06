@@ -1,13 +1,13 @@
 param(
     [switch]$DryRun,
-    [switch]$SkipAkiInstall
+    [switch]$SkipAkiInstall,
+    [string]$HomeDir = $env:USERPROFILE
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $RepoRoot = $PSScriptRoot
-$HomeDir = $env:USERPROFILE
 $Timestamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $RestoreBackupRoot = Join-Path $HomeDir ".gemini\.restore-backups\$Timestamp"
 
@@ -53,9 +53,10 @@ function Restore-Dir {
         [Parameter(Mandatory = $true)][string]$Category
     )
     if (-not (Test-Path -LiteralPath $Src)) {
-        Write-Warning "Backup source directory missing, skipping: $Src"
-        return
+        throw "Required backup source directory not found: $Src"
     }
+    $movedToBackup = $false
+    $bakDir = ""
     if (Test-Path -LiteralPath $Dest) {
         $bakDir = Join-Path $RestoreBackupRoot (Join-Path $Category (Split-Path -Leaf $Dest))
         Invoke-Step -Description "Preserve existing directory $Dest -> $bakDir" -Action {
@@ -65,13 +66,25 @@ function Restore-Dir {
             }
             Move-Item -LiteralPath $Dest -Destination $bakDir -Force
         }
+        $movedToBackup = $true
     }
-    Invoke-Step -Description "Copy directory $Src -> $Dest" -Action {
-        $parent = Split-Path -Parent $Dest
-        if ($parent -and -not (Test-Path $parent)) {
-            New-Item -ItemType Directory -Force -Path $parent | Out-Null
+    try {
+        Invoke-Step -Description "Copy directory $Src -> $Dest" -Action {
+            $parent = Split-Path -Parent $Dest
+            if ($parent -and -not (Test-Path $parent)) {
+                New-Item -ItemType Directory -Force -Path $parent | Out-Null
+            }
+            Copy-Item -LiteralPath $Src -Destination $Dest -Recurse -Force
         }
-        Copy-Item -LiteralPath $Src -Destination $Dest -Recurse -Force
+    } catch {
+        if ($movedToBackup -and -not $DryRun -and (Test-Path -LiteralPath $bakDir)) {
+            if (Test-Path -LiteralPath $Dest) {
+                Remove-Item -LiteralPath $Dest -Recurse -Force -ErrorAction SilentlyContinue
+            }
+            Move-Item -LiteralPath $bakDir -Destination $Dest -Force
+            Write-Warning "Restore-Dir failed; rolled back original directory to $Dest"
+        }
+        throw
     }
 }
 
@@ -81,8 +94,7 @@ function Restore-SingleFile {
         [Parameter(Mandatory = $true)][string]$Dest
     )
     if (-not (Test-Path -LiteralPath $Src)) {
-        Write-Warning "Backup source file missing, skipping: $Src"
-        return
+        throw "Required backup source file not found: $Src"
     }
     Backup-IfExists -Path $Dest
     Invoke-Step -Description "Copy $Src -> $Dest" -Action {

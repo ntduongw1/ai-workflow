@@ -20,7 +20,7 @@ from adb_client import (
 )
 from android_audit import parse_df_k
 from safety_policy import (
-    collect_dynamic_protected_packages,
+    collect_dynamic_protected_packages_with_errors,
     sanitize_windows_filename,
     validate_approved_plan,
 )
@@ -136,7 +136,13 @@ def apply_plan(
     profile = profile_res["profile"]
     live_fingerprint = profile.get("device_fingerprint")
     model = profile.get("model") or "android"
-    runtime_protected = collect_dynamic_protected_packages(dev_serial, run_adb, adb_path=adb_path)
+    runtime_protected, dynamic_errors = collect_dynamic_protected_packages_with_errors(dev_serial, run_adb, adb_path=adb_path)
+    if (plan.get("disable_packages") or plan.get("clear_app_data")) and dynamic_errors:
+        return {
+            "ok": False,
+            "error": "Dynamic package protection queries failed; refusing package mutations.",
+            "errors": dynamic_errors,
+        }
 
     validation = validate_approved_plan(plan, live_fingerprint=live_fingerprint, runtime_protected=runtime_protected)
     if not validation["ok"]:
@@ -275,14 +281,29 @@ def apply_plan(
     post_df_res = run_adb(["shell", "df", "-k", "/data", "/storage/emulated"], serial=dev_serial, adb_path=adb_path)
     post_df = parse_df_k(post_df_res.stdout) if post_df_res.ok else []
 
+    cleanup_errors: list[str] = []
     if cleanup_staging and not aborted_error:
         for folder_name in ("staging", "contact_sheets"):
             target = session_dir / folder_name
             if target.is_dir():
-                shutil.rmtree(target, ignore_errors=True)
+                try:
+                    shutil.rmtree(target)
+                    _append_log(log_path, {"step": "cleanup_staging", "folder": folder_name, "ok": True, "error": None})
+                except OSError as exc:
+                    err_msg = f"{folder_name}: {exc}"
+                    cleanup_errors.append(err_msg)
+                    _append_log(log_path, {"step": "cleanup_staging", "folder": folder_name, "ok": False, "error": err_msg})
+
+    failed_count = (
+        (1 if results["trim_cache"] is not None and not results["trim_cache"]["ok"] else 0)
+        + sum(1 for r in results["deleted"] if not r["ok"] and r.get("status") != "skipped_toctou_mismatch")
+        + sum(1 for r in results["packages"] if not r["ok"])
+        + sum(1 for r in results["clear_app_data"] if not r["ok"])
+        + len(cleanup_errors)
+    )
 
     summary = {
-        "ok": aborted_error is None,
+        "ok": aborted_error is None and failed_count == 0,
         "mode": "execute",
         "serial": dev_serial,
         "device_fingerprint": live_fingerprint,
@@ -292,6 +313,8 @@ def apply_plan(
         "storage_before_df_k": pre_df,
         "storage_after_df_k": post_df,
         "results": results,
+        "failed_count": failed_count,
+        "cleanup_errors": cleanup_errors,
         "error": aborted_error,
     }
     summary_path = session_dir / "execution_summary.json"

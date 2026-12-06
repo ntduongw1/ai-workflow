@@ -183,6 +183,77 @@ class ApplySafetyTest(unittest.TestCase):
             self.assertEqual(pull_timeouts, [60, 130, 600])
             self.assertEqual(len(rm_calls), 3)
 
+    def test_refuses_package_mutations_when_dynamic_protection_query_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            plan_path = Path(tmp) / "approved_plan.json"
+            plan_path.write_text(
+                json.dumps({
+                    "device_fingerprint": "SN999::Redmi Note",
+                    "disable_packages": ["com.miui.msa.global"],
+                }),
+                encoding="utf-8",
+            )
+
+            def fake_run_adb(args, serial=None, timeout=30, adb_path=None):
+                if args[:2] == ["shell", "ime"]:
+                    return adb_client.AdbResult(ok=False, returncode=1, stdout="", stderr="err", error="ime query failed")
+                return self._base_device_replies(args) or adb_client.AdbResult(ok=True, returncode=0, stdout="", stderr="")
+
+            with mock.patch.object(android_apply, "run_adb", side_effect=fake_run_adb), \
+                 mock.patch("adb_client.run_adb", side_effect=fake_run_adb):
+                out = android_apply.apply_plan(plan_path, execute=True, adb_path_override="adb.exe")
+
+            self.assertFalse(out["ok"])
+            self.assertIn("Dynamic package protection queries failed", out["error"])
+            self.assertTrue(any("ime: ime query failed" in e for e in out["errors"]))
+
+    def test_summary_reports_ok_false_and_failed_count_on_non_abort_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            plan_path = Path(tmp) / "approved_plan.json"
+            plan_path.write_text(
+                json.dumps({
+                    "device_fingerprint": "SN999::Redmi Note",
+                    "disable_packages": ["com.miui.msa.global"],
+                }),
+                encoding="utf-8",
+            )
+
+            def fake_run_adb(args, serial=None, timeout=30, adb_path=None):
+                base = self._base_device_replies(args)
+                if base:
+                    return base
+                if args[:3] == ["shell", "pm", "disable-user"]:
+                    return adb_client.AdbResult(ok=False, returncode=1, stdout="", stderr="SecurityException", error="SecurityException")
+                return adb_client.AdbResult(ok=True, returncode=0, stdout="", stderr="")
+
+            with mock.patch.object(android_apply, "run_adb", side_effect=fake_run_adb), \
+                 mock.patch("adb_client.run_adb", side_effect=fake_run_adb):
+                out = android_apply.apply_plan(plan_path, execute=True, adb_path_override="adb.exe")
+
+            self.assertFalse(out["ok"])
+            self.assertEqual(out["failed_count"], 1)
+            self.assertIsNone(out["error"])
+
+    def test_cleanup_staging_oserror_is_recorded_and_marks_summary_failed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            session = Path(tmp)
+            (session / "staging").mkdir()
+            plan_path = session / "approved_plan.json"
+            plan_path.write_text(json.dumps({"device_fingerprint": "SN999::Redmi Note"}), encoding="utf-8")
+
+            def fake_run_adb(args, serial=None, timeout=30, adb_path=None):
+                return self._base_device_replies(args) or adb_client.AdbResult(ok=True, returncode=0, stdout="", stderr="")
+
+            with mock.patch.object(android_apply, "run_adb", side_effect=fake_run_adb), \
+                 mock.patch("adb_client.run_adb", side_effect=fake_run_adb), \
+                 mock.patch("android_apply.shutil.rmtree", side_effect=OSError("file locked")):
+                out = android_apply.apply_plan(plan_path, execute=True, cleanup_staging=True, adb_path_override="adb.exe")
+
+            self.assertFalse(out["ok"])
+            self.assertEqual(out["failed_count"], 1)
+            self.assertEqual(len(out["cleanup_errors"]), 1)
+            self.assertIn("staging: file locked", out["cleanup_errors"][0])
+
 
 if __name__ == "__main__":
     unittest.main()

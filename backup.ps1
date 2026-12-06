@@ -57,8 +57,7 @@ function Sync-CleanDir {
         [Parameter(Mandatory = $true)][string]$Dest
     )
     if (-not (Test-Path -LiteralPath $Src)) {
-        Write-Warning "Source directory not found, skipping: $Src"
-        return
+        throw "Required source directory not found: $Src"
     }
     if (Test-Path -LiteralPath $Dest) {
         Remove-Item -LiteralPath $Dest -Recurse -Force
@@ -72,8 +71,7 @@ function Copy-SingleFile {
         [Parameter(Mandatory = $true)][string]$Dest
     )
     if (-not (Test-Path -LiteralPath $Src)) {
-        Write-Warning "Source file not found, skipping: $Src"
-        return
+        throw "Required source file not found: $Src"
     }
     $parent = Split-Path -Parent $Dest
     if ($parent -and -not (Test-Path $parent)) {
@@ -152,6 +150,10 @@ $akiSrc = Join-Path $HomeDir ".aki\akidevrule-src"
 if (-not (Test-Path -LiteralPath (Join-Path $akiSrc ".git"))) {
     throw "akidevrule-src git repo not found at $akiSrc"
 }
+$akiDirty = Invoke-Git -Repo $akiSrc -GitArgs @('status', '--porcelain')
+if ($akiDirty) {
+    throw "akidevrule-src has uncommitted changes; commit or clean before pinning:`n$akiDirty"
+}
 $akiVerFile = Join-Path $HomeDir ".aki\akidevrule\.version"
 $pinVersion = ""
 $pinInstalledAt = ""
@@ -196,7 +198,10 @@ $secretPatterns = @(
     'ghp_[A-Za-z0-9]{20,}',
     'github_pat_[A-Za-z0-9_]{20,}',
     'AIza[0-9A-Za-z\-_]{30,}',
-    'Bearer\s+[A-Za-z0-9\-_\.]{20,}'
+    'Bearer\s+[A-Za-z0-9\-_\.]{20,}',
+    '-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----',
+    'xox[baprs]-[A-Za-z0-9\-]{10,}',
+    'eyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}'
 )
 $combinedRegex = '(' + ($secretPatterns -join '|') + ')'
 $scanDirs = @('config', 'plugins', 'skills') | ForEach-Object { Join-Path $RepoRoot $_ } | Where-Object { Test-Path $_ }

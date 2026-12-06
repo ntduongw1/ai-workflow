@@ -90,6 +90,36 @@ class SafetyPolicyTest(unittest.TestCase):
         self.assertFalse(res["ok"])
         self.assertGreaterEqual(len(res["errors"]), 6)
 
+    def test_collect_dynamic_protected_packages_with_errors_reports_failed_queries(self) -> None:
+        class _Res:
+            def __init__(self, ok: bool, stdout: str = "", error: str | None = None) -> None:
+                self.ok = ok
+                self.stdout = stdout
+                self.error = error
+
+        def fake_one_launcher_ok_ime_fail(args, serial=None, timeout=15, adb_path=None):
+            if args[:3] == ["shell", "pm", "resolve-activity"]:
+                return _Res(False, error="pm failed")
+            if args[:3] == ["shell", "cmd", "shortcut"]:
+                return _Res(True, stdout="Launcher: ComponentInfo{com.ok.launcher/.Main}\n")
+            if args[:2] == ["shell", "ime"]:
+                return _Res(False, error="ime failed")
+            return _Res(True, stdout="")
+
+        protected, errors = safety_policy.collect_dynamic_protected_packages_with_errors("S1", fake_one_launcher_ok_ime_fail)
+        self.assertEqual(protected, {"com.ok.launcher"})
+        self.assertEqual(len(errors), 1)
+        self.assertIn("ime: ime failed", errors[0])
+
+        def fake_both_launchers_fail(args, serial=None, timeout=15, adb_path=None):
+            if args[:3] == ["shell", "pm", "resolve-activity"] or args[:3] == ["shell", "cmd", "shortcut"]:
+                return _Res(False, error="launcher err")
+            return _Res(True, stdout="")
+
+        _, both_errors = safety_policy.collect_dynamic_protected_packages_with_errors("S1", fake_both_launchers_fail)
+        self.assertEqual(len(both_errors), 1)
+        self.assertTrue(both_errors[0].startswith("launcher:"))
+
 
 if __name__ == "__main__":
     unittest.main()

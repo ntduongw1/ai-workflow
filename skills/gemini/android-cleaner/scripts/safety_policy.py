@@ -169,27 +169,54 @@ def parse_device_admins(stdout: str) -> set[str]:
     return pkgs
 
 
+def collect_dynamic_protected_packages_with_errors(
+    serial: str,
+    run_adb_fn: Callable[..., Any],
+    adb_path: str | None = None,
+) -> tuple[set[str], list[str]]:
+    """Query live device for active Launcher, IME keyboards, WebView provider, and Device Admins, reporting failed queries."""
+    protected: set[str] = set()
+    failed_queries: list[str] = []
+
+    launcher_queries = (
+        ["shell", "pm", "resolve-activity", "--brief", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.HOME"],
+        ["shell", "cmd", "shortcut", "get-default-launcher"],
+    )
+    launcher_ok = False
+    launcher_errors: list[str] = []
+    for args in launcher_queries:
+        res = run_adb_fn(args, serial=serial, timeout=15, adb_path=adb_path)
+        if getattr(res, "ok", False):
+            launcher_ok = True
+            protected.update(parse_home_launcher(res.stdout))
+        else:
+            launcher_errors.append(str(getattr(res, "error", None) or "adb query failed"))
+    if not launcher_ok:
+        failed_queries.append(f"launcher: {'; '.join(launcher_errors)}")
+
+    required_queries = (
+        ("ime", ["shell", "ime", "list", "-s"], parse_ime_list),
+        ("webview", ["shell", "dumpsys", "webviewupdate"], parse_webview_provider),
+        ("device_admins", ["shell", "dumpsys", "device_policy"], parse_device_admins),
+    )
+    for name, args, parser in required_queries:
+        res = run_adb_fn(args, serial=serial, timeout=15, adb_path=adb_path)
+        if getattr(res, "ok", False):
+            protected.update(parser(res.stdout))
+        else:
+            err = getattr(res, "error", None) or "adb query failed"
+            failed_queries.append(f"{name}: {err}")
+
+    return protected, failed_queries
+
+
 def collect_dynamic_protected_packages(
     serial: str,
     run_adb_fn: Callable[..., Any],
     adb_path: str | None = None,
 ) -> set[str]:
     """Query live device for active Launcher, IME keyboards, WebView provider, and Device Admins."""
-    protected: set[str] = set()
-    queries = (
-        (
-            ["shell", "pm", "resolve-activity", "--brief", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.HOME"],
-            parse_home_launcher,
-        ),
-        (["shell", "cmd", "shortcut", "get-default-launcher"], parse_home_launcher),
-        (["shell", "ime", "list", "-s"], parse_ime_list),
-        (["shell", "dumpsys", "webviewupdate"], parse_webview_provider),
-        (["shell", "dumpsys", "device_policy"], parse_device_admins),
-    )
-    for args, parser in queries:
-        res = run_adb_fn(args, serial=serial, timeout=15, adb_path=adb_path)
-        if getattr(res, "ok", False):
-            protected.update(parser(res.stdout))
+    protected, _ = collect_dynamic_protected_packages_with_errors(serial, run_adb_fn, adb_path=adb_path)
     return protected
 
 
